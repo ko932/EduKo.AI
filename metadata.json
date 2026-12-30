@@ -1,0 +1,11 @@
+{
+  "name": "Eduko AI",
+  "description": "Eduko AI is an emotionally expressive 3D AI learning companion and mentor platform powered by KO AI.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

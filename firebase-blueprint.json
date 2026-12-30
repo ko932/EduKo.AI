@@ -1,0 +1,294 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "User profile information",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$", "description": "The unique identifier for the user" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100, "description": "The user's full name" },
+        "email": { "type": "string", "format": "email", "maxLength": 254, "description": "The user's email address" },
+        "avatar": { "type": "string", "maxLength": 500, "description": "URL to the user's avatar image" },
+        "grade": { "type": "string", "maxLength": 50, "description": "The user's current grade or level" },
+        "targetExam": { "type": "string", "maxLength": 100, "description": "The exam the user is preparing for" },
+        "selectedAcademy": { "type": "string", "maxLength": 40, "description": "Optional selected academy or exam track (e.g., IMA, INA, AFA, OTA)" },
+        "points": { "type": "number", "description": "The user's gamification points" },
+        "joinedDate": { "type": "string", "format": "date-time", "maxLength": 64, "description": "When the user joined the platform" },
+        "provider": { "type": "string", "enum": ["google", "email"], "description": "Authentication provider" },
+        "schoolName": { "type": "string", "maxLength": 200, "description": "The user's school" },
+        "collegeName": { "type": "string", "maxLength": 200, "description": "The user's college" },
+        "recentMarks": { "type": "string", "maxLength": 100, "description": "Recent academic marks" },
+        "city": { "type": "string", "maxLength": 100, "description": "The user's city" },
+        "state": { "type": "string", "maxLength": 100, "description": "The user's state" },
+        "mockTestsCount": { "type": "number", "description": "The number of mock tests completed" },
+        "toppedCount": { "type": "number", "description": "The number of times the user topped the mock exams" },
+        "badges": { "type": "array", "description": "List of badges earned by the user" },
+        "phoneNumber": { "type": "string", "maxLength": 30 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "educationLevel": { "type": "string", "enum": ["school", "college", "competitive", "professional"] },
+        "institution": { "type": "string", "maxLength": 200 },
+        "university": { "type": "string", "maxLength": 200 },
+        "board": { "type": "string", "maxLength": 100 },
+        "classLevel": { "type": "string", "maxLength": 60 },
+        "course": { "type": "string", "maxLength": 120 },
+        "branch": { "type": "string", "maxLength": 120 },
+        "stream": { "type": "string", "maxLength": 100 },
+        "semester": { "type": "string", "maxLength": 60 },
+        "academicYear": { "type": "string", "maxLength": 40 },
+        "studyStatus": { "type": "string", "maxLength": 80 },
+        "attemptYear": { "type": "string", "maxLength": 20 },
+        "prepStage": { "type": "string", "maxLength": 80 },
+        "targetExams": { "type": "array" },
+        "learningGoals": { "type": "array" },
+        "primaryGoal": { "type": "string", "maxLength": 120 },
+        "preferredSubjects": { "type": "array" },
+        "weakSubjects": { "type": "array" },
+        "improveTopics": { "type": "array" },
+        "learningStyle": { "type": "array" },
+        "preferredLanguage": { "type": "string", "maxLength": 60 },
+        "dailyStudyTarget": { "type": "string", "maxLength": 40 },
+        "studySchedule": { "type": "string", "maxLength": 80 },
+        "difficultyLevel": { "type": "string", "maxLength": 40 },
+        "explanationStyle": { "type": "string", "maxLength": 80 },
+        "onboardingCompleted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["id", "email", "name"]
+    },
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "Private 3D tutor avatar and voice preferences owned by a verified user",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$", "description": "Owner Firebase Auth UID" },
+        "speechRate": { "type": "number", "description": "Voice playback rate bounded between 0.5 and 2.0" },
+        "personalityId": { "type": "string", "enum": ["Friendly", "Strict", "Wise", "Energetic", "Funny"], "description": "AI tutor personality preset" },
+        "environment": { "type": "string", "enum": ["plain-dark", "minimal-focus", "winter-snow", "dark-scholar", "cosmic-focus", "motivator-mode", "soft-pookie", "lovey-dovey", "silent-monk", "neon-gamer", "light-academia", "midnight-rain", "black-cosmos"], "description": "3D studio lighting theme" },
+        "style": { "type": "string", "enum": ["anime", "game", "realistic"], "description": "3D avatar style preset" },
+        "cameraAngle": { "type": "string", "enum": ["close", "mid", "wide"], "description": "3D viewport camera framing" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp recorded at creation" }
+      },
+      "required": ["ownerId", "speechRate", "personalityId", "environment", "style", "cameraAngle", "createdAt"]
+    },
+    "SavedMoment": {
+      "title": "SavedMoment",
+      "description": "Bookmarked AI tutor explanation belonging strictly to the user",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$", "description": "Owner Firebase Auth UID" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140, "description": "Short bookmark title" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 4000, "description": "Bookmarked explanation excerpt" },
+        "tutorId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$", "description": "Optional tutor identifier" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp recorded at creation" }
+      },
+      "required": ["ownerId", "title", "content", "createdAt"]
+    },
+    "StudyLog": {
+      "title": "StudyLog",
+      "description": "A logged focused study session (Pomodoro, mock exam, flashcards, or manual log)",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "minutes": { "type": "number", "description": "Duration studied in minutes (1-600)" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "source": { "type": "string", "enum": ["focus", "mock", "flashcards", "live", "manual"] },
+        "dateKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "YYYY-MM-DD local study day" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "minutes", "subject", "source", "dateKey", "createdAt"]
+    },
+    "MockAttempt": {
+      "title": "MockAttempt",
+      "description": "Completed mock exam attempt with per-subject accuracy, exam isolation metadata, and weak topics",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "examType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "examId": { "type": "string", "maxLength": 64 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "subjectLabel": { "type": "string", "maxLength": 80 },
+        "paperType": { "type": "string", "enum": ["subject", "combined"] },
+        "academy": { "type": "string", "maxLength": 32 },
+        "marks": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "score": { "type": "number" },
+        "total": { "type": "number" },
+        "subjectScoresJson": { "type": "string", "maxLength": 4000, "description": "JSON map of subject to {correct, total}" },
+        "weakTopics": { "type": "array", "description": "Subjects scoring below 70%" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "examType", "score", "total", "subjectScoresJson", "weakTopics", "createdAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Immutable exam-isolated public leaderboard row referencing a verified mockAttempt (strictly no PII such as email or phone)",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "avatar": { "type": "string", "maxLength": 500 },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "examName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "subjectId": { "type": "string", "maxLength": 64 },
+        "subjectLabel": { "type": "string", "maxLength": 80 },
+        "academy": { "type": "string", "maxLength": 32 },
+        "paperType": { "type": "string", "enum": ["subject", "combined"] },
+        "attemptId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "score": { "type": "number" },
+        "total": { "type": "number" },
+        "marks": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "displayName", "examId", "examName", "paperType", "attemptId", "score", "total", "marks", "maxMarks", "accuracy", "isPublic", "createdAt"]
+    },
+    "FlashcardItem": {
+      "title": "FlashcardItem",
+      "description": "Spaced-repetition flashcard using SM-2 scheduling with optional exam isolation metadata",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "deck": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "examId": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "bookmarked": { "type": "boolean" },
+        "front": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "back": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "examContext": { "type": "string", "maxLength": 1000 },
+        "interval": { "type": "number" },
+        "easeFactor": { "type": "number" },
+        "repetitions": { "type": "number" },
+        "dueAtMs": { "type": "number" },
+        "lastReviewedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "deck", "subject", "front", "back", "interval", "easeFactor", "repetitions", "dueAtMs", "createdAt"]
+    },
+    "DailyMission": {
+      "title": "DailyMission",
+      "description": "User daily study mission task",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "minutes": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "subject", "minutes", "completed", "createdAt"]
+    },
+    "ChatSessionDoc": {
+      "title": "ChatSessionDoc",
+      "description": "Persisted AI chatbot or tutor conversation snapshot",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "type": { "type": "string", "enum": ["ko", "tutor", "form"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tutorId": { "type": "string", "maxLength": 64 },
+        "messagesJson": { "type": "string", "maxLength": 200000 },
+        "lastTimestamp": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "title", "messagesJson", "lastTimestamp", "createdAt"]
+    },
+    "SubscriptionMeta": {
+      "title": "SubscriptionMeta",
+      "description": "Read-only mirror of non-sensitive subscription metadata managed strictly by the verified backend",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "planId": { "type": "string", "enum": ["access", "focus", "focus_plus", "scholar"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
+        "isCampusPass": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["free", "pending_activation", "active", "trialing", "payment_failed", "past_due", "grace_period", "cancelled", "expired", "suspended", "pending_payment"] },
+        "currentPeriodEnd": { "type": "string", "maxLength": 64 },
+        "cancelAtPeriodEnd": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "planId", "billingCycle", "isCampusPass", "status", "cancelAtPeriodEnd", "updatedAt"]
+    },
+    "CampusPassStatusMeta": {
+      "title": "CampusPassStatusMeta",
+      "description": "Non-sensitive Campus Pass review status metadata only. Verification documents are NEVER stored in Firestore or exposed publicly.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "collegeName": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["not_submitted", "pending_review", "approved", "rejected", "additional_info_required", "expired"] },
+        "reviewerNote": { "type": "string", "maxLength": 500 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "status", "updatedAt"]
+    },
+    "AdminConfigMeta": {
+      "title": "AdminConfigMeta",
+      "description": "Admin-managed subscription plan configuration metadata (read-only for authenticated clients, backend authoritative)",
+      "type": "object",
+      "properties": {
+        "configId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "version": { "type": "number" },
+        "updatedBy": { "type": "string", "format": "email", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["configId", "version", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user identity profiles"
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "User 3D tutor avatar and speech preferences"
+    },
+    "/users/{userId}/savedMoments/{momentId}": {
+      "schema": { "$ref": "#/entities/SavedMoment" },
+      "description": "Bookmarked explanations from AI tutor sessions"
+    },
+    "/users/{userId}/studyLogs/{logId}": {
+      "schema": { "$ref": "#/entities/StudyLog" },
+      "description": "Persisted daily study session logs"
+    },
+    "/users/{userId}/mockAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/MockAttempt" },
+      "description": "Persisted mock exam attempts and weak topics"
+    },
+    "/users/{userId}/flashcards/{cardId}": {
+      "schema": { "$ref": "#/entities/FlashcardItem" },
+      "description": "Persisted SM-2 spaced-repetition flashcards"
+    },
+    "/users/{userId}/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/DailyMission" },
+      "description": "Persisted daily study missions"
+    },
+    "/users/{userId}/chatSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSessionDoc" },
+      "description": "Persisted chatbot and subject tutor conversation threads"
+    },
+    "/subscriptionMeta/{userId}": {
+      "schema": { "$ref": "#/entities/SubscriptionMeta" },
+      "description": "Owner/admin read-only subscription status mirror (all writes blocked on client)"
+    },
+    "/campusPassStatus/{userId}": {
+      "schema": { "$ref": "#/entities/CampusPassStatusMeta" },
+      "description": "Owner/admin read-only Campus Pass verification state mirror (raw documents stored privately outside Firestore)"
+    },
+    "/leaderboardEntries/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Exam-isolated non-PII leaderboard entries verified against immutable mockAttempts"
+    },
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminConfigMeta" },
+      "description": "Admin-only subscription plan metadata"
+    }
+  }
+}
