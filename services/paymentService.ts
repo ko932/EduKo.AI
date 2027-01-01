@@ -7,6 +7,7 @@ export interface PaymentOptions {
   isCampusPass?: boolean;
   promoCode?: string;
   user: User | null;
+  provider?: 'razorpay' | 'stripe';
 }
 
 export interface PaymentResult {
@@ -72,6 +73,20 @@ export const initiatePayment = async (options: PaymentOptions): Promise<PaymentR
       success: false,
       message: 'Please sign in with your Eduko account to subscribe.',
     };
+  }
+
+  if (options.provider === 'stripe') {
+    try {
+      const order = await createCheckoutOrder({
+        planId: options.planId, billingCycle: options.billingCycle,
+        isCampusPass: options.isCampusPass, promoCode: options.promoCode, provider: 'stripe',
+      });
+      if (!order.checkoutUrl) throw new Error('Stripe did not return a checkout URL.');
+      window.location.assign(order.checkoutUrl);
+      return { success: false, message: 'Opening secure Stripe checkout.' };
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'Unable to start Stripe checkout.' };
+    }
   }
 
   const loaded = await ensureRazorpayLoaded();

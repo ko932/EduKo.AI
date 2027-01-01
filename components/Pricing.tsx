@@ -44,6 +44,7 @@ import {
   PlansCatalogResponse,
   resumeMySubscription,
   validatePromoCode,
+  verifyStripeCheckout,
 } from '../services/subscriptionService';
 
 interface PricingProps {
@@ -139,6 +140,7 @@ const Pricing: React.FC<PricingProps> = ({
   onNavigate,
   initialTab = 'plans',
 }) => {
+  const [provider, setProvider] = useState<'razorpay' | 'stripe'>('razorpay');
   const [activeTab, setActiveTab] = useState<'plans' | 'billing'>(initialTab);
   const [catalog, setCatalog] = useState<PlansCatalogResponse | null>(null);
   const [me, setMe] = useState<MySubscriptionResponse | null>(null);
@@ -167,12 +169,41 @@ const Pricing: React.FC<PricingProps> = ({
 
   const isSignedIn = Boolean(user && user.id !== 'guest');
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const session = params.get('stripe_session');
+    if (params.has('stripe_cancelled')) {
+      setStatusBanner({ success: false, message: 'Stripe checkout was cancelled.' });
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    if (!session || !isSignedIn) return;
+    let active = true;
+    (async () => {
+      try {
+        if (typeof auth.authStateReady === 'function') await auth.authStateReady();
+        const result = await verifyStripeCheckout(session);
+        if (active) {
+          setStatusBanner({ success: result.success, message: result.message });
+          setActiveTab('billing');
+          await loadData();
+        }
+      } catch (err: any) {
+        if (active) setStatusBanner({ success: false, message: err?.message || 'Payment verification failed.' });
+      } finally {
+        if (active) window.history.replaceState({}, '', window.location.pathname);
+      }
+    })();
+    return () => { active = false; };
+  }, [isSignedIn]);
+
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setAuthExpired(false);
     try {
       const plansData = await fetchPlansCatalog();
       setCatalog(plansData);
+      if (!plansData.gateway.checkoutConfigured && plansData.gateway.stripeConfigured) setProvider('stripe');
 
       if (isSignedIn) {
         if (typeof auth.authStateReady === 'function') {
@@ -300,6 +331,7 @@ const Pricing: React.FC<PricingProps> = ({
       isCampusPass,
       promoCode: !isCampusPass && promoState?.valid ? promoState.code : undefined,
       user,
+      provider,
     });
 
     setStatusBanner({ success: result.success, message: result.message });
@@ -462,7 +494,16 @@ const Pricing: React.FC<PricingProps> = ({
       )}
 
       {/* Checkout Readiness Notice */}
-      {catalog && !catalog.gateway.checkoutConfigured && (
+      {catalog?.gateway.stripeConfigured && (
+        <label className="flex items-center gap-3 text-sm text-zinc-200">
+          Payment gateway
+          <select value={provider} onChange={e => setProvider(e.target.value as 'razorpay' | 'stripe')} className="rounded-xl border border-white/15 bg-[#111923] px-3 py-2">
+            <option value="razorpay" disabled={!catalog.gateway.checkoutConfigured}>Razorpay · INR / UPI</option>
+            <option value="stripe">Stripe · international cards</option>
+          </select>
+        </label>
+      )}
+      {catalog && !catalog.gateway.checkoutConfigured && !catalog.gateway.stripeConfigured && (
         <div className="max-w-3xl mx-auto p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/30 flex items-start gap-3 text-xs text-amber-200">
           <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-400" />
           <span>

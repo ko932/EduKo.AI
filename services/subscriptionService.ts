@@ -81,6 +81,7 @@ export interface PlansCatalogResponse {
   };
   gateway: {
     provider: string;
+    stripeConfigured?: boolean;
     checkoutConfigured: boolean;
     webhookConfigured: boolean;
   };
@@ -165,7 +166,8 @@ export async function createCheckoutOrder(payload: {
   billingCycle: BillingCycle;
   isCampusPass?: boolean;
   promoCode?: string;
-}): Promise<CheckoutOrderResponse> {
+  provider?: 'razorpay' | 'stripe';
+}): Promise<CheckoutOrderResponse & { checkoutUrl?: string }> {
   return apiRequest<CheckoutOrderResponse>('/api/subscriptions/checkout', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -373,4 +375,10 @@ export async function deleteAdminCampaign(id: string): Promise<{ deleted: boolea
 
 export async function fetchAdminAuditLogs(): Promise<{ logs: AuditLogEntry[] }> {
   return apiRequest('/api/admin/audit-logs');
+}
+
+export async function verifyStripeCheckout(sessionId: string): Promise<{ success: boolean; message: string }> {
+  return apiRequest('/api/subscriptions/stripe/verify', {
+    method: 'POST', body: JSON.stringify({ sessionId }),
+  });
 }

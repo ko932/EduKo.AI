@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import express, { Request, Response, NextFunction } from 'express';
 import Razorpay from 'razorpay';
+import Stripe from 'stripe';
 import {
   extractBearerToken,
   isVerifiedAdmin,
@@ -80,6 +81,26 @@ function safeTimingEqualHex(a: string, b: string): boolean {
   const bufB = Buffer.from(b, 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+
+function getStripeClient(): Stripe | null {
+  const key = (process.env.STRIPE_SECRET_KEY || '').trim();
+  return key ? new Stripe(key) : null;
+}
+
+function getCheckoutOrigin(): string | null {
+  try {
+    const url = new URL(process.env.APP_URL || '');
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && url.hostname === 'localhost')) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isStripeConfigured(): boolean {
+  return Boolean(getStripeClient() && (process.env.STRIPE_WEBHOOK_SECRET || '').trim() && getCheckoutOrigin());
 }
 
 function isRazorpayConfigured(): boolean {
@@ -214,7 +235,7 @@ export function enforceEntitlement(feature: FeatureKey, units = 1) {
       next();
     } catch (err) {
       console.error('[Entitlement Check]', err);
-      next();
+      res.status(503).json({ error: 'Unable to verify feature access right now.' });
     }
   };
 }
@@ -383,6 +404,7 @@ export function registerSubscriptionRoutes(app: express.Express) {
       },
       gateway: {
         provider: 'razorpay',
+        stripeConfigured: isStripeConfigured(),
         checkoutConfigured: isRazorpayConfigured(),
         webhookConfigured: isWebhookConfigured(),
       },
@@ -496,6 +518,59 @@ export function registerSubscriptionRoutes(app: express.Express) {
     const pricing = computeCanonicalPrice(store, planId, cycle, wantCampusPass, promoCode);
     if (pricing.promoError) {
       res.status(400).json({ error: pricing.promoError });
+      return;
+    }
+
+
+    if (req.body?.provider === 'stripe') {
+      const stripe = getStripeClient();
+      const origin = getCheckoutOrigin();
+      if (!stripe || !origin || !isStripeConfigured()) {
+        res.status(503).json({ error: 'Stripe checkout is not configured.' });
+        return;
+      }
+      const amount = Math.round(pricing.totalInr * 100);
+      if (!Number.isSafeInteger(amount) || amount < 100) {
+        res.status(400).json({ error: 'Invalid checkout amount.' });
+        return;
+      }
+      try {
+        const id = `pay_${crypto.randomUUID()}`;
+        const session = await stripe.checkout.sessions.create({
+          mode: 'payment',
+          customer_email: user.email || undefined,
+          line_items: [{
+            price_data: {
+              currency: 'inr',
+              unit_amount: amount,
+              product_data: { name: store.plans[planId].name },
+            },
+            quantity: 1,
+          }],
+          success_url: `${origin}/?stripe_session={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${origin}/?stripe_cancelled=1`,
+          client_reference_id: id,
+        }, { idempotencyKey: id });
+        if (!session.url) throw new Error('Stripe did not return a checkout URL.');
+        store.payments.unshift({
+          id, userId: user.uid, email: user.email, planId, billingCycle: cycle,
+          isCampusPass: wantCampusPass, amountInr: pricing.totalInr,
+          discountInr: pricing.discountInr, promoCode: pricing.appliedPromo?.code,
+          currency: 'INR', status: 'created', provider: 'stripe',
+          providerOrderId: session.id, verifiedByWebhook: false,
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        });
+        appendAuditLog(store, {
+          actorUid: user.uid, actorEmail: user.email, actorRole: 'user',
+          action: 'checkout_session_created', targetType: 'payment', targetId: id,
+          details: 'Created Stripe checkout session.',
+        });
+        saveStore(store);
+        res.json({ checkoutUrl: session.url });
+      } catch (err) {
+        console.error('[Stripe checkout]', err);
+        res.status(502).json({ error: 'Unable to create Stripe checkout.' });
+      }
       return;
     }
 
@@ -625,8 +700,71 @@ export function registerSubscriptionRoutes(app: express.Express) {
     }
   });
 
+
+  async function completeStripeSession(session: Stripe.Checkout.Session, webhook: boolean) {
+    const store = loadStore();
+    const payment = store.payments.find(p => p.provider === 'stripe' && p.providerOrderId === session.id);
+    if (!payment || session.client_reference_id !== payment.id) return null;
+    if (session.payment_status !== 'paid' || session.currency !== 'inr' ||
+        session.amount_total !== Math.round(payment.amountInr * 100)) return null;
+    if (payment.status === 'succeeded') {
+      return { subscription: store.subscriptions[payment.userId], invoice: store.invoices.find(i => i.invoiceNumber === payment.invoiceNumber) };
+    }
+    const paymentIntent = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
+    if (!paymentIntent) return null;
+    const invoice = activatePaidSubscription(store, payment, paymentIntent, webhook, payment.email.split('@')[0]);
+    saveStore(store);
+    return { subscription: store.subscriptions[payment.userId], invoice };
+  }
+
+  app.post('/api/payments/stripe/webhook', async (req: AuthedRequest, res) => {
+    const stripe = getStripeClient();
+    const secret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+    const signature = req.get('stripe-signature');
+    if (!stripe || !secret) { res.status(503).json({ error: 'Stripe webhook is not configured.' }); return; }
+    if (!signature || !req.rawBody) { res.status(400).json({ error: 'Missing webhook signature.' }); return; }
+    let event: Stripe.Event;
+    try {
+      event = stripe.webhooks.constructEvent(req.rawBody, signature, secret);
+    } catch {
+      res.status(400).json({ error: 'Invalid webhook signature.' }); return;
+    }
+    if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+      try {
+        const session = event.data.object as Stripe.Checkout.Session;
+        if (session.payment_status === 'paid' && !(await completeStripeSession(session, true))) {
+          res.status(503).json({ error: 'Payment record not available for verification.' }); return;
+        }
+      } catch (err) {
+        console.error('[Stripe webhook]', err);
+        res.status(500).json({ error: 'Unable to process webhook.' }); return;
+      }
+    }
+    res.json({ received: true });
+  });
+
+  app.post('/api/subscriptions/stripe/verify', requireAuth, async (req: AuthedRequest, res) => {
+    const stripe = getStripeClient();
+    const sessionId = req.body?.sessionId;
+    if (!stripe) { res.status(503).json({ error: 'Stripe is not configured.' }); return; }
+    if (typeof sessionId !== 'string' || !/^cs_[a-zA-Z0-9_]+$/.test(sessionId)) {
+      res.status(400).json({ error: 'Invalid checkout session.' }); return;
+    }
+    const payment = loadStore().payments.find(p => p.provider === 'stripe' && p.providerOrderId === sessionId && p.userId === req.firebaseUser!.uid);
+    if (!payment) { res.status(404).json({ error: 'Checkout session not found.' }); return; }
+    try {
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
+      const result = await completeStripeSession(session, false);
+      if (!result) { res.status(409).json({ error: 'Payment is not yet confirmed.' }); return; }
+      res.json({ success: true, message: 'Payment verified. Your subscription is active.', ...result });
+    } catch (err) {
+      console.error('[Stripe verification]', err);
+      res.status(502).json({ error: 'Unable to verify Stripe payment.' });
+    }
+  });
+
   // 5. Server-side payment signature verification (shared handler for both routes)
-  const handleVerifyPayment = (req: AuthedRequest, res: Response) => {
+  const handleVerifyPayment = async (req: AuthedRequest, res: Response) => {
     const user = req.firebaseUser!;
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
@@ -652,7 +790,7 @@ export function registerSubscriptionRoutes(app: express.Express) {
 
     const store = loadStore();
     const payment = store.payments.find(
-      (p) => p.providerOrderId === String(razorpay_order_id) && p.userId === user.uid
+      (p) => p.provider === 'razorpay' && p.providerOrderId === String(razorpay_order_id) && p.userId === user.uid
     );
     if (!payment) {
       if (req.path === '/api/verify-payment') {
@@ -676,6 +814,24 @@ export function registerSubscriptionRoutes(app: express.Express) {
         subscription: store.subscriptions[user.uid],
         invoiceNumber: payment.invoiceNumber,
       });
+      return;
+    }
+
+    const razorpay = getRazorpayClient();
+    if (!razorpay) { res.status(503).json({ error: 'Razorpay is not configured.' }); return; }
+    try {
+      const captured = await razorpay.payments.fetch(String(razorpay_payment_id));
+      if (captured.status !== 'captured' || captured.order_id !== String(razorpay_order_id) ||
+          Number(captured.amount) !== Math.round(payment.amountInr * 100) || captured.currency !== 'INR') {
+        res.status(409).json({ error: 'Payment has not been captured for the expected amount.' }); return;
+      }
+    } catch (err) {
+      console.error('[Razorpay capture verification]', err);
+      res.status(502).json({ error: 'Unable to confirm payment capture.' }); return;
+    }
+    // A webhook may have completed the payment while the gateway request was in flight.
+    if (String(payment.status) === 'succeeded') {
+      res.json({ success: true, verified: true, message: 'Subscription already verified and active.', subscription: store.subscriptions[user.uid] });
       return;
     }
 
@@ -735,13 +891,13 @@ export function registerSubscriptionRoutes(app: express.Express) {
       return;
     }
 
-    const payment = orderId ? store.payments.find((p) => p.providerOrderId === orderId) : undefined;
+    const payment = orderId ? store.payments.find((p) => p.provider === 'razorpay' && p.providerOrderId === orderId) : undefined;
 
     if (payment) {
       if (eventType === 'payment.captured' || eventType === 'order.paid') {
         const expectedPaise = Math.round(payment.amountInr * 100);
         const reportedAmount = Number(paymentEntity?.amount);
-        if (Number.isFinite(reportedAmount) && reportedAmount !== expectedPaise) {
+        if (!paymentId || !Number.isFinite(reportedAmount) || reportedAmount !== expectedPaise || paymentEntity?.currency !== 'INR') {
           appendAuditLog(store, {
             actorUid: 'webhook',
             actorEmail: 'razorpay-webhook@eduko.ai',
@@ -763,7 +919,7 @@ export function registerSubscriptionRoutes(app: express.Express) {
         if (payment.status !== 'succeeded') {
           activatePaidSubscription(store, payment, paymentId, true, payment.email.split('@')[0]);
         }
-      } else if (eventType === 'payment.failed') {
+      } else if (eventType === 'payment.failed' && payment.status !== 'succeeded') {
         payment.status = 'failed';
         payment.failureReason = String(paymentEntity?.error_description || 'Payment failed at gateway.');
         payment.updatedAt = new Date().toISOString();

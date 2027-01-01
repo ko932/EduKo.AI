@@ -1314,6 +1314,9 @@ For each scene, include:
     }
   });
 
+  // Keep unknown API requests from falling through to the SPA shell.
+  app.use('/api', (_req, res) => { res.status(404).json({ error: 'API route not found.' }); });
+
   // Vite Dev or Static Serve
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

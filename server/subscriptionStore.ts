@@ -100,7 +100,7 @@ export interface PaymentRecord {
     | 'cancelled'
     | 'expired';
   paymentMethod?: string;
-  provider: 'razorpay';
+  provider: 'razorpay' | 'stripe';
   providerOrderId: string;
   providerPaymentId?: string;
   failureReason?: string;
