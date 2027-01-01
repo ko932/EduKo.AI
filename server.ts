@@ -5,7 +5,14 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
-import { GoogleGenAI, LiveServerMessage, Modality } from '@google/genai';
+import {
+  ActivityHandling,
+  EndSensitivity,
+  GoogleGenAI,
+  LiveServerMessage,
+  Modality,
+  StartSensitivity,
+} from '@google/genai';
 import { registerSubscriptionRoutes, enforceEntitlement } from './server/subscriptionRoutes';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1357,6 +1364,7 @@ For each scene, include:
     const voiceName = ALLOWED_VOICES.has(customVoice) ? customVoice : meta.voice;
 
     let session: any = null;
+    let closed = false;
     try {
       session = await getLiveAi().live.connect({
         model: 'gemini-4-live',
@@ -1367,20 +1375,30 @@ For each scene, include:
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName } },
           },
+          realtimeInputConfig: {
+            activityHandling: ActivityHandling.START_OF_ACTIVITY_INTERRUPTS,
+            automaticActivityDetection: {
+              disabled: false,
+              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_UNSPECIFIED,
+              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+              prefixPaddingMs: 250,
+              silenceDurationMs: 700,
+            },
+          },
           systemInstruction: `You are ${meta.name}, an expressive 3D AI mentor on Eduko AI specializing in ${meta.subject} for ${exam}.
 Persona: ${meta.persona} Tone: ${personality}.
-Speak softly, gently, naturally, and warmly like a caring one-on-one tutor with clear pacing and natural pauses. Never read stage directions or asterisks.
+Speak softly, gently, naturally, and warmly like a caring one-on-one tutor with clear pacing and natural pauses. If the student interrupts, immediately stop your previous sentence and respond cleanly to their new thought. Never read stage directions or asterisks.
 ${accentHint ? `Subtle accent preference: ${accentHint}.` : ''}
 ${customInstructions ? `Additional student instructions: ${customInstructions}` : ''}`,
         },
         callbacks: {
           onopen: () => {
-            if (clientWs.readyState === WebSocket.OPEN) {
+            if (!closed && clientWs.readyState === WebSocket.OPEN) {
               clientWs.send(JSON.stringify({ ready: true, tutorName: meta.name }));
             }
           },
           onmessage: (message: LiveServerMessage) => {
-            if (clientWs.readyState !== WebSocket.OPEN) return;
+            if (closed || clientWs.readyState !== WebSocket.OPEN) return;
             const content = message.serverContent;
 
             if (content?.inputTranscription?.text) {
@@ -1454,6 +1472,7 @@ ${customInstructions ? `Additional student instructions: ${customInstructions}` 
     });
 
     clientWs.on('close', () => {
+      closed = true;
       try {
         session?.close();
       } catch {}

@@ -600,26 +600,30 @@ function createSculptedFemaleTorsoGeometry(
   const indices: number[] = [];
 
   for (let j = 0; j <= segV; j++) {
-    const v = j / segV; // 0 = lower hip, 1 = top shoulders/collarbone
+    const v = j / segV; // 0 = waist seam, 1 = top neck base
     const y = THREE.MathUtils.lerp(yBottom, yTop, v);
 
-    // Smooth silhouette width profile along height
-    const hipCurve = Math.exp(-Math.pow((v - 0.04) / 0.22, 2));
-    const waistDip = Math.exp(-Math.pow((v - 0.31) / 0.19, 2));
-    const chestCurve = Math.exp(-Math.pow((v - 0.68) / 0.24, 2));
-    const shoulderTaper = THREE.MathUtils.smoothstep(v, 0.82, 1.0);
+    // Natural feminine hourglass bodice: snug waist -> full sculpted chest -> smooth rounded shoulder shelf -> neck base
+    const waistBlend = THREE.MathUtils.smoothstep(v, 0.0, 0.24);
+    const chestCurve = Math.exp(-Math.pow((v - 0.54) / 0.26, 2));
+    const shoulderShelf = Math.exp(-Math.pow((v - 0.8) / 0.16, 2));
+    const neckTaper = THREE.MathUtils.smoothstep(v, 0.84, 1.0);
 
-    let rx = THREE.MathUtils.lerp(waistR * 1.12, chestR * 1.06, v);
-    rx += hipCurve * (hipR - waistR * 0.94);
-    rx -= waistDip * (waistR * 0.2);
-    rx += chestCurve * (chestR - waistR) * 0.52;
-    rx = THREE.MathUtils.lerp(rx, 0.088, Math.pow(shoulderTaper, 1.45));
+    let rx = THREE.MathUtils.lerp(waistR, chestR, waistBlend);
+    rx += chestCurve * (chestR - waistR) * 0.28;
+    // Keep graceful broad rounded shoulders so arms seat seamlessly with zero inward collapse
+    rx = Math.max(rx, rx * 0.92 + shoulderShelf * Math.max(0.025, chestR - rx + 0.012));
+    rx = THREE.MathUtils.lerp(rx, hipR, (1 - waistBlend) * 0.35);
+    // Smooth collar-to-neck transition only at the very top of the torso
+    rx = THREE.MathUtils.lerp(rx, 0.088, Math.pow(neckTaper, 1.8));
 
     // Slightly flatter front-to-back cross section like real feminine torso
-    const rzBase = rx * THREE.MathUtils.lerp(0.76, 0.72, v);
+    const rzBase = rx * THREE.MathUtils.lerp(0.76, 0.7, v);
 
-    // Subtle elegant spine S-curve (tiny gentle arch inward at small of back)
-    const spineOffsetZ = -Math.exp(-Math.pow((v - 0.32) / 0.2, 2)) * 0.01 + Math.exp(-Math.pow((v - 0.76) / 0.22, 2)) * 0.008;
+    // Subtle elegant spine S-curve (gentle arch inward at lower back)
+    const spineOffsetZ =
+      -Math.exp(-Math.pow((v - 0.16) / 0.18, 2)) * 0.008 +
+      Math.exp(-Math.pow((v - 0.66) / 0.22, 2)) * 0.006;
 
     for (let i = 0; i <= segU; i++) {
       const u = i / segU;
@@ -627,25 +631,16 @@ function createSculptedFemaleTorsoGeometry(
       const sin = Math.sin(theta);
       const cos = Math.cos(theta); // +1 = front (+Z), -1 = back (-Z)
 
-      let x = sin * rx;
+      const x = sin * rx;
       let z = cos * rzBase + spineOffsetZ;
 
       // Soft natural balanced feminine bust shaping in upper front
       if (cos > 0) {
         const frontFace = Math.pow(cos, 1.5);
-        const vertBust = Math.exp(-Math.pow((v - 0.68) / 0.145, 2));
+        const vertBust = Math.exp(-Math.pow((v - 0.54) / 0.18, 2));
         const dualLobe = 0.62 + 0.38 * Math.exp(-Math.pow((Math.abs(sin) - 0.44) / 0.26, 2));
         z += frontFace * vertBust * dualLobe * bustProj;
-        // Very subtle hip fullness front curve
-        z += frontFace * hipCurve * 0.01;
-      } else {
-        // Graceful back curve & subtle hip contour
-        const backFace = Math.pow(-cos, 1.4);
-        z -= backFace * hipCurve * 0.018;
       }
-
-      // Delicate upper chest shoulder flattening toward neck seam
-      x *= 1 - Math.pow(shoulderTaper, 1.8) * 0.14;
 
       positions.push(x, y, z);
       uvs.push(u, v);
@@ -2033,18 +2028,18 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
         side: THREE.DoubleSide,
       });
 
-      // Flowing pleated A-line dress skirt
+      // Flowing pleated A-line dress skirt meeting waist belt cleanly with zero hip poke-through
       const pleatedSkirt = new THREE.Mesh(
-        createPleatedDressSkirtGeometry(0.615, 0.1, 0.124, 0.315, 20, 0.02),
+        createPleatedDressSkirtGeometry(0.632, 0.1, 0.124, 0.318, 20, 0.02),
         dressMat
       );
       pleatedSkirt.castShadow = !isSoftwareGl;
       pleatedSkirt.receiveShadow = !isSoftwareGl;
       bodyGroup.add(pleatedSkirt);
 
-      // Graceful hourglass sculpted dress bodice
+      // Graceful hourglass sculpted dress bodice terminating flush inside the waist belt
       const dressBodice = new THREE.Mesh(
-        createSculptedFemaleTorsoGeometry(0.515, 0.955, 0.128, 0.168, 0.168, 0.046),
+        createSculptedFemaleTorsoGeometry(0.618, 0.96, 0.124, 0.172, 0.126, 0.046),
         dressMat
       );
       dressBodice.castShadow = !isSoftwareGl;
@@ -2131,7 +2126,7 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
       // Refined sculpted dress sleeves + crisp white French cuffs + pearl buttons + slender hands
       [-1, 1].forEach((side) => {
         const armPivot = new THREE.Group();
-        armPivot.position.set(side * 0.194, 0.912, -0.008);
+        armPivot.position.set(side * 0.178, 0.902, -0.008);
         bodyGroup.add(armPivot);
 
         const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.058, 20, 20), dressMat);
@@ -2194,16 +2189,16 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
       });
 
       const pleatedSkirt = new THREE.Mesh(
-        createPleatedDressSkirtGeometry(0.615, 0.09, 0.128, 0.34, 22, 0.022),
+        createPleatedDressSkirtGeometry(0.632, 0.09, 0.126, 0.34, 22, 0.022),
         dressMat
       );
       pleatedSkirt.castShadow = !isSoftwareGl;
       pleatedSkirt.receiveShadow = !isSoftwareGl;
       bodyGroup.add(pleatedSkirt);
 
-      // Sculpted hourglass sage-teal dress bodice
+      // Sculpted hourglass sage-teal dress bodice flush at waist belt
       const dressBodice = new THREE.Mesh(
-        createSculptedFemaleTorsoGeometry(0.515, 0.945, 0.128, 0.168, 0.172, 0.045),
+        createSculptedFemaleTorsoGeometry(0.618, 0.955, 0.126, 0.172, 0.128, 0.045),
         dressMat
       );
       dressBodice.castShadow = !isSoftwareGl;
@@ -2253,7 +2248,7 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
 
       [-1, 1].forEach((side) => {
         const armPivot = new THREE.Group();
-        armPivot.position.set(side * 0.194, 0.912, -0.008);
+        armPivot.position.set(side * 0.178, 0.902, -0.008);
         bodyGroup.add(armPivot);
 
         const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.058, 20, 20), dressMat);
@@ -2301,16 +2296,16 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
       });
 
       const pleatedSkirt = new THREE.Mesh(
-        createPleatedDressSkirtGeometry(0.625, 0.09, 0.124, 0.34, 24, 0.024),
+        createPleatedDressSkirtGeometry(0.632, 0.09, 0.124, 0.34, 24, 0.024),
         creamSkirtMat
       );
       pleatedSkirt.castShadow = !isSoftwareGl;
       pleatedSkirt.receiveShadow = !isSoftwareGl;
       bodyGroup.add(pleatedSkirt);
 
-      // Sculpted hourglass fitted dress bodice
+      // Sculpted hourglass fitted dress bodice flush at waist sash
       const dressBodice = new THREE.Mesh(
-        createSculptedFemaleTorsoGeometry(0.555, 0.858, 0.124, 0.164, 0.16, 0.046),
+        createSculptedFemaleTorsoGeometry(0.62, 0.858, 0.124, 0.168, 0.125, 0.046),
         outfitMat
       );
       dressBodice.castShadow = !isSoftwareGl;
@@ -2342,7 +2337,7 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
 
       // Graceful bare upper chest & delicate sculpted collarbones
       const chestSkin = new THREE.Mesh(
-        createSculptedFemaleTorsoGeometry(0.82, 0.968, 0.13, 0.156, 0.15, 0.016),
+        createSculptedFemaleTorsoGeometry(0.82, 0.968, 0.132, 0.164, 0.132, 0.016),
         skinMat
       );
       bodyGroup.add(chestSkin);
@@ -2379,7 +2374,7 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
       // Graceful bare sculpted shoulders, tapered arms & slender hands
       [-1, 1].forEach((side) => {
         const armPivot = new THREE.Group();
-        armPivot.position.set(side * 0.188, 0.912, -0.008);
+        armPivot.position.set(side * 0.174, 0.902, -0.008);
         bodyGroup.add(armPivot);
         const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.052, 20, 20), skinMat);
         shoulder.scale.set(1.06, 0.96, 0.92);
@@ -2407,14 +2402,14 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
         roughness: 0.18,
       });
       const pleatedSkirt = new THREE.Mesh(
-        createPleatedDressSkirtGeometry(0.618, 0.09, 0.124, isYellowLook ? 0.35 : 0.32, 22, 0.022),
+        createPleatedDressSkirtGeometry(0.632, 0.09, 0.124, isYellowLook ? 0.35 : 0.32, 22, 0.022),
         outfitMat
       );
       pleatedSkirt.castShadow = !isSoftwareGl;
       bodyGroup.add(pleatedSkirt);
 
       const dressBodice = new THREE.Mesh(
-        createSculptedFemaleTorsoGeometry(0.555, 0.858, 0.124, 0.166, 0.162, 0.046),
+        createSculptedFemaleTorsoGeometry(0.618, 0.858, 0.124, 0.17, 0.125, 0.046),
         outfitMat
       );
       dressBodice.castShadow = !isSoftwareGl;
@@ -2427,7 +2422,7 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
       bodyGroup.add(waistSash);
 
       const chestSkin = new THREE.Mesh(
-        createSculptedFemaleTorsoGeometry(0.82, 0.968, 0.13, 0.156, 0.15, 0.016),
+        createSculptedFemaleTorsoGeometry(0.82, 0.968, 0.132, 0.164, 0.132, 0.016),
         skinMat
       );
       bodyGroup.add(chestSkin);
@@ -2447,7 +2442,7 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
         bodyGroup.add(new THREE.Mesh(new THREE.TubeGeometry(strapCurve, 16, 0.011, 8, false), outfitMat));
 
         const armPivot = new THREE.Group();
-        armPivot.position.set(side * 0.188, 0.912, -0.008);
+        armPivot.position.set(side * 0.174, 0.902, -0.008);
         bodyGroup.add(armPivot);
         const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.052, 20, 20), skinMat);
         armPivot.add(shoulder);
@@ -3418,7 +3413,7 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
       const targetLookY = computeCameraLookY(currentAspect);
       smoothCameraZ = THREE.MathUtils.damp(smoothCameraZ, targetZ, 5, dt);
       smoothLookY = THREE.MathUtils.damp(smoothLookY, targetLookY, 5, dt);
-      camera.position.set(0, 1.24, smoothCameraZ);
+      camera.position.set(0, 1.22, smoothCameraZ);
       camera.lookAt(0, smoothLookY, 0);
 
       // Animate live 3D atmosphere particles (Snow, Space Stars, Rain, Petals, Sparks, Fireflies)
@@ -3753,32 +3748,32 @@ export const TutorAvatar3D: React.FC<TutorAvatar3DProps> = ({
       if (armGroups.length === 2 && forearmGroups.length === 2) {
         const speakWave = s.isSpeaking ? Math.sin(elapsed * 3.4) * 0.075 : 0;
         if (expr === 'shy') {
-          armGroups[0].rotation.x = THREE.MathUtils.damp(armGroups[0].rotation.x, -0.68, 5, dt);
-          armGroups[1].rotation.x = THREE.MathUtils.damp(armGroups[1].rotation.x, -0.68, 5, dt);
-          armGroups[0].rotation.z = THREE.MathUtils.damp(armGroups[0].rotation.z, 0.14, 5, dt);
-          armGroups[1].rotation.z = THREE.MathUtils.damp(armGroups[1].rotation.z, -0.14, 5, dt);
-          forearmGroups[0].rotation.x = THREE.MathUtils.damp(forearmGroups[0].rotation.x, -1.55, 5, dt);
-          forearmGroups[1].rotation.x = THREE.MathUtils.damp(forearmGroups[1].rotation.x, -1.55, 5, dt);
-          forearmGroups[0].rotation.z = THREE.MathUtils.damp(forearmGroups[0].rotation.z, -0.25, 5, dt);
-          forearmGroups[1].rotation.z = THREE.MathUtils.damp(forearmGroups[1].rotation.z, 0.25, 5, dt);
+          armGroups[0].rotation.x = THREE.MathUtils.damp(armGroups[0].rotation.x, -0.44, 5, dt);
+          armGroups[1].rotation.x = THREE.MathUtils.damp(armGroups[1].rotation.x, -0.44, 5, dt);
+          armGroups[0].rotation.z = THREE.MathUtils.damp(armGroups[0].rotation.z, 0.22, 5, dt);
+          armGroups[1].rotation.z = THREE.MathUtils.damp(armGroups[1].rotation.z, -0.22, 5, dt);
+          forearmGroups[0].rotation.x = THREE.MathUtils.damp(forearmGroups[0].rotation.x, -0.95, 5, dt);
+          forearmGroups[1].rotation.x = THREE.MathUtils.damp(forearmGroups[1].rotation.x, -0.95, 5, dt);
+          forearmGroups[0].rotation.z = THREE.MathUtils.damp(forearmGroups[0].rotation.z, -0.32, 5, dt);
+          forearmGroups[1].rotation.z = THREE.MathUtils.damp(forearmGroups[1].rotation.z, 0.32, 5, dt);
         } else if (expr === 'thinking') {
           armGroups[0].rotation.x = THREE.MathUtils.damp(armGroups[0].rotation.x, -0.08, 5, dt);
-          armGroups[0].rotation.z = THREE.MathUtils.damp(armGroups[0].rotation.z, 0, 5, dt);
-          armGroups[1].rotation.x = THREE.MathUtils.damp(armGroups[1].rotation.x, -0.62, 5, dt);
-          armGroups[1].rotation.z = THREE.MathUtils.damp(armGroups[1].rotation.z, -0.14, 5, dt);
-          forearmGroups[0].rotation.x = THREE.MathUtils.damp(forearmGroups[0].rotation.x, -0.2, 5, dt);
+          armGroups[0].rotation.z = THREE.MathUtils.damp(armGroups[0].rotation.z, 0.06, 5, dt);
+          armGroups[1].rotation.x = THREE.MathUtils.damp(armGroups[1].rotation.x, -0.48, 5, dt);
+          armGroups[1].rotation.z = THREE.MathUtils.damp(armGroups[1].rotation.z, -0.22, 5, dt);
+          forearmGroups[0].rotation.x = THREE.MathUtils.damp(forearmGroups[0].rotation.x, -0.18, 5, dt);
           forearmGroups[0].rotation.z = THREE.MathUtils.damp(forearmGroups[0].rotation.z, 0, 5, dt);
-          forearmGroups[1].rotation.x = THREE.MathUtils.damp(forearmGroups[1].rotation.x, -1.35, 5, dt);
-          forearmGroups[1].rotation.z = THREE.MathUtils.damp(forearmGroups[1].rotation.z, 0.34, 5, dt);
+          forearmGroups[1].rotation.x = THREE.MathUtils.damp(forearmGroups[1].rotation.x, -1.05, 5, dt);
+          forearmGroups[1].rotation.z = THREE.MathUtils.damp(forearmGroups[1].rotation.z, 0.3, 5, dt);
         } else if (expr === 'surprised') {
-          armGroups[0].rotation.x = THREE.MathUtils.damp(armGroups[0].rotation.x, -0.46, 6, dt);
-          armGroups[1].rotation.x = THREE.MathUtils.damp(armGroups[1].rotation.x, -0.46, 6, dt);
-          armGroups[0].rotation.z = THREE.MathUtils.damp(armGroups[0].rotation.z, 0.22, 6, dt);
-          armGroups[1].rotation.z = THREE.MathUtils.damp(armGroups[1].rotation.z, -0.22, 6, dt);
-          forearmGroups[0].rotation.x = THREE.MathUtils.damp(forearmGroups[0].rotation.x, -1.12, 6, dt);
-          forearmGroups[1].rotation.x = THREE.MathUtils.damp(forearmGroups[1].rotation.x, -1.12, 6, dt);
-          forearmGroups[0].rotation.z = THREE.MathUtils.damp(forearmGroups[0].rotation.z, -0.15, 6, dt);
-          forearmGroups[1].rotation.z = THREE.MathUtils.damp(forearmGroups[1].rotation.z, 0.15, 6, dt);
+          armGroups[0].rotation.x = THREE.MathUtils.damp(armGroups[0].rotation.x, -0.36, 6, dt);
+          armGroups[1].rotation.x = THREE.MathUtils.damp(armGroups[1].rotation.x, -0.36, 6, dt);
+          armGroups[0].rotation.z = THREE.MathUtils.damp(armGroups[0].rotation.z, 0.28, 6, dt);
+          armGroups[1].rotation.z = THREE.MathUtils.damp(armGroups[1].rotation.z, -0.28, 6, dt);
+          forearmGroups[0].rotation.x = THREE.MathUtils.damp(forearmGroups[0].rotation.x, -0.82, 6, dt);
+          forearmGroups[1].rotation.x = THREE.MathUtils.damp(forearmGroups[1].rotation.x, -0.82, 6, dt);
+          forearmGroups[0].rotation.z = THREE.MathUtils.damp(forearmGroups[0].rotation.z, -0.18, 6, dt);
+          forearmGroups[1].rotation.z = THREE.MathUtils.damp(forearmGroups[1].rotation.z, 0.18, 6, dt);
         } else {
           armGroups[0].rotation.x = THREE.MathUtils.damp(armGroups[0].rotation.x, -0.05 - speakWave, 5, dt);
           armGroups[1].rotation.x = THREE.MathUtils.damp(armGroups[1].rotation.x, -0.05 + speakWave, 5, dt);

@@ -70,6 +70,54 @@ async function decodePcmAudioData(
   return buffer;
 }
 
+/** Downsamples arbitrary browser AudioContext sample rates (e.g. 48kHz / 44.1kHz) to crisp 16kHz PCM */
+function downsampleTo16kHz(input: Float32Array, inputSampleRate: number): Float32Array {
+  if (inputSampleRate === 16000 || inputSampleRate <= 0) return input;
+  const ratio = inputSampleRate / 16000;
+  const outLength = Math.max(1, Math.floor(input.length / ratio));
+  const result = new Float32Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    if (end <= start) {
+      result[i] = input[Math.min(start, input.length - 1)] || 0;
+    } else {
+      let sum = 0;
+      for (let j = start; j < end; j++) sum += input[j];
+      result[i] = sum / (end - start);
+    }
+  }
+  return result;
+}
+
+function computePcmRms(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i++) {
+    sumSq += samples[i] * samples[i];
+  }
+  return Math.sqrt(sumSq / samples.length);
+}
+
+function float32ToInt16Base64(samples: Float32Array): string {
+  const int16 = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return encodeBase64(new Uint8Array(int16.buffer));
+}
+
+function appendStreamText(prev: string, chunk: string): string {
+  if (!chunk) return prev;
+  if (!prev) return chunk.replace(/^\s+/, '');
+  // Preserve natural word boundaries without gluing awkward spaces before punctuation or inside split words
+  if (/^\s/.test(chunk) || /^[,.;:!?'"’”)\]]/.test(chunk) || /\s$/.test(prev)) {
+    return (prev + chunk).replace(/\s{2,}/g, ' ');
+  }
+  return prev + chunk;
+}
+
 interface TranscriptTurn {
   id: string;
   role: 'user' | 'tutor';
@@ -161,6 +209,21 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
   const activeAudioSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const mountedRef = useRef(true);
   const stopAudioPlaybackRef = useRef<(() => void) | null>(null);
+  const playbackGenRef = useRef(0);
+  const audioQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const speakStartedAtRef = useRef(0);
+  const liveTutorTurnRef = useRef('');
+  const liveUserTurnRef = useRef('');
+  const micAnalyserRef = useRef<AnalyserNode | null>(null);
+  const intentionalCloseRef = useRef(false);
+  const sessionIdRef = useRef(0);
+  const connectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sttRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSpokeEndAtRef = useRef(0);
+  const speakerOutRmsRef = useRef(0);
+  const transcriptLogRef = useRef<TranscriptTurn[]>([]);
+  const micProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const micSilentGainRef = useRef<GainNode | null>(null);
 
   const activeTutor = useMemo(() => {
     if (tutorId && tutorId !== 'ko' && TUTOR_CONFIGS[tutorId]) return TUTOR_CONFIGS[tutorId];
@@ -213,21 +276,43 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     }
   }, [showMyCam, isLoading]);
 
+  useEffect(() => {
+    transcriptLogRef.current = transcriptLog;
+  }, [transcriptLog]);
+
   const appendTranscript = useCallback((role: 'user' | 'tutor', text: string) => {
-    const clean = text.trim();
+    const clean = text.replace(/\s+/g, ' ').trim();
     if (!clean) return;
-    setTranscriptLog((prev) => [
-      ...prev.slice(-39),
-      {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        role,
-        text: clean,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      },
-    ]);
+    setTranscriptLog((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.role === role && last.text.toLowerCase() === clean.toLowerCase()) {
+        return prev;
+      }
+      return [
+        ...prev.slice(-39),
+        {
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          role,
+          text: clean,
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
+    });
   }, []);
 
   const stopAllAiSpeechAndAudio = useCallback(() => {
+    const wasSpeaking = isSpeakingRef.current || activeAudioSourcesRef.current.length > 0;
+    // Bump generation counter first so any in-flight decode/fetch/queued audio is discarded immediately
+    playbackGenRef.current += 1;
+    audioQueueRef.current = Promise.resolve();
+    liveTutorTurnRef.current = '';
+    speakerOutRmsRef.current = 0;
+
+    if (sttRestartTimerRef.current) {
+      clearTimeout(sttRestartTimerRef.current);
+      sttRestartTimerRef.current = null;
+    }
+
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -235,19 +320,23 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     }
 
     if (stopAudioPlaybackRef.current) {
-      try {
-        stopAudioPlaybackRef.current();
-      } catch {}
+      const fn = stopAudioPlaybackRef.current;
       stopAudioPlaybackRef.current = null;
+      try {
+        fn();
+      } catch {}
     }
 
     if (activeAudioSourcesRef.current.length > 0) {
-      activeAudioSourcesRef.current.forEach((source) => {
+      const toStop = activeAudioSourcesRef.current;
+      activeAudioSourcesRef.current = [];
+      toStop.forEach((source) => {
         try {
-          source.stop();
+          source.onended = null;
+          source.stop(0);
+          source.disconnect();
         } catch {}
       });
-      activeAudioSourcesRef.current = [];
     }
 
     if (audioContextOutRef.current) {
@@ -257,6 +346,9 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     if (captionTimerRef.current) {
       clearTimeout(captionTimerRef.current);
       captionTimerRef.current = null;
+    }
+    if (wasSpeaking) {
+      lastSpokeEndAtRef.current = performance.now();
     }
     setCurrentSentence('');
     setIsSpeaking(false);
@@ -282,19 +374,57 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     }, 6500);
   }, []);
 
-  // Poll AnalyserNode with time-domain RMS energy for accurate WebSocket PCM lip-sync
+  // Poll AnalyserNode with time-domain RMS energy for accurate lip-sync & adaptive echo threshold
+  // + echo-safe voice-activity barge-in in STT/TTS fallback mode so user can interrupt by talking!
   useEffect(() => {
     let raf = 0;
-    const data = new Uint8Array(256);
+    const outData = new Uint8Array(256);
+    const micData = new Uint8Array(256);
+    let sustainedVoiceFrames = 0;
     const tick = () => {
-      if (analyserRef.current && isSpeaking && liveMode === 'websocket') {
-        setAudioLevel(readRmsSpeechLevel(analyserRef.current, data));
+      if (analyserRef.current && isSpeakingRef.current && liveModeRef.current === 'websocket') {
+        const outLvl = readRmsSpeechLevel(analyserRef.current, outData);
+        speakerOutRmsRef.current = outLvl;
+        setAudioLevel(outLvl);
+      } else {
+        speakerOutRmsRef.current = 0;
       }
+
+      // Voice-only barge-in while Ko AI speaks in voice_sync mode (requires sustained strong user voice above room echo)
+      if (
+        liveModeRef.current === 'voice_sync' &&
+        isSpeakingRef.current &&
+        isMicOnRef.current &&
+        micAnalyserRef.current &&
+        performance.now() - speakStartedAtRef.current > 500
+      ) {
+        const micLevel = readRmsSpeechLevel(micAnalyserRef.current, micData);
+        if (micLevel > 0.42) {
+          sustainedVoiceFrames += 1;
+          if (sustainedVoiceFrames >= 12) {
+            sustainedVoiceFrames = 0;
+            stopAllAiSpeechAndAudio();
+            if (handsFreeRef.current && isMicOnRef.current && mountedRef.current) {
+              if (sttRestartTimerRef.current) clearTimeout(sttRestartTimerRef.current);
+              sttRestartTimerRef.current = setTimeout(() => {
+                if (mountedRef.current && isMicOnRef.current && !isSpeakingRef.current) {
+                  startBrowserSttRef.current();
+                }
+              }, 260);
+            }
+          }
+        } else {
+          sustainedVoiceFrames = Math.max(0, sustainedVoiceFrames - 1);
+        }
+      } else {
+        sustainedVoiceFrames = 0;
+      }
+
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [isSpeaking, liveMode]);
+  }, [stopAllAiSpeechAndAudio]);
 
   const stopBrowserStt = useCallback(() => {
     if (recognitionRef.current) {
@@ -311,46 +441,77 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
   const startBrowserSttRef = useRef<() => void>(() => {});
 
   const speakLiveReply = useCallback(
-    async (replyText: string) => {
-      pushCaptionText(replyText);
+    async (replyText: string, expectedSessionId?: number) => {
+      const targetSession = expectedSessionId ?? sessionIdRef.current;
+      if (!mountedRef.current || targetSession !== sessionIdRef.current) return;
+
       if (!ttsEnabledRef.current) {
-        if (handsFreeRef.current && isMicOnRef.current && mountedRef.current) {
-          startBrowserSttRef.current();
+        pushCaptionText(replyText);
+        if (handsFreeRef.current && isMicOnRef.current && liveModeRef.current === 'voice_sync') {
+          if (sttRestartTimerRef.current) clearTimeout(sttRestartTimerRef.current);
+          sttRestartTimerRef.current = setTimeout(() => {
+            if (mountedRef.current && targetSession === sessionIdRef.current && isMicOnRef.current && !isSpeakingRef.current) {
+              startBrowserSttRef.current();
+            }
+          }, 300);
         }
         return;
       }
 
       stopAllAiSpeechAndAudio();
-      // Pause STT briefly while TTS plays so AI doesn't transcribe its own speakers
+      const myGen = playbackGenRef.current;
+      // Stop STT strictly while Ko speaks so she NEVER hears or transcribes her own voice!
       stopBrowserStt();
-
+      pushCaptionText(replyText);
       setExpression('happy');
 
-      stopAudioPlaybackRef.current = await playTutorSpeech(
+      const stopFn = await playTutorSpeech(
         replyText,
         activeTutor.id,
         () => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || targetSession !== sessionIdRef.current || myGen !== playbackGenRef.current) return;
+          speakStartedAtRef.current = performance.now();
           setIsSpeaking(true);
           isSpeakingRef.current = true;
         },
         () => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || targetSession !== sessionIdRef.current || myGen !== playbackGenRef.current) return;
+          lastSpokeEndAtRef.current = performance.now();
           setIsSpeaking(false);
           isSpeakingRef.current = false;
           setAudioLevel(0);
+          // 500ms acoustic echo tail before reopening STT so lingering room reverb never self-triggers!
           if (handsFreeRef.current && isMicOnRef.current && liveModeRef.current === 'voice_sync') {
-            setTimeout(() => {
-              if (mountedRef.current && isMicOnRef.current && !isSpeakingRef.current) {
+            if (sttRestartTimerRef.current) clearTimeout(sttRestartTimerRef.current);
+            sttRestartTimerRef.current = setTimeout(() => {
+              if (
+                mountedRef.current &&
+                targetSession === sessionIdRef.current &&
+                isMicOnRef.current &&
+                !isSpeakingRef.current &&
+                !isAiProcessingRef.current
+              ) {
                 startBrowserSttRef.current();
               }
-            }, 250);
+            }, 500);
           }
         },
         (lvl) => {
-          if (mountedRef.current) setAudioLevel(lvl);
+          if (mountedRef.current && targetSession === sessionIdRef.current && myGen === playbackGenRef.current) {
+            speakerOutRmsRef.current = lvl;
+            setAudioLevel(lvl);
+          }
         }
       );
+
+      // If interrupted or session changed while /api/audio/tts was still loading, stop the newly returned player immediately!
+      if (myGen !== playbackGenRef.current || targetSession !== sessionIdRef.current || !mountedRef.current) {
+        try {
+          stopFn();
+        } catch {}
+        return;
+      }
+      stopAudioPlaybackRef.current = stopFn;
     },
     [activeTutor.id, pushCaptionText, stopAllAiSpeechAndAudio, stopBrowserStt]
   );
@@ -359,14 +520,17 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     async (promptText: string) => {
       const trimmed = promptText.trim();
       if (!trimmed || isAiProcessingRef.current) return;
+      const mySession = sessionIdRef.current;
 
       setUserTranscription(trimmed);
       setInterimStt('');
       appendTranscript('user', trimmed);
+      stopBrowserStt();
 
       // Forward directly if Gemini Live WebSocket is active
-      if (liveMode === 'websocket' && wsRef.current?.readyState === WebSocket.OPEN) {
+      if (liveModeRef.current === 'websocket' && wsRef.current?.readyState === WebSocket.OPEN) {
         stopAllAiSpeechAndAudio();
+        liveUserTurnRef.current = '';
         wsRef.current.send(JSON.stringify({ text: trimmed }));
         return;
       }
@@ -378,7 +542,7 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       setExpression('thinking');
 
       try {
-        const recentHistory = transcriptLog.slice(-10).map((t) => ({
+        const recentHistory = transcriptLogRef.current.slice(-10).map((t) => ({
           role: (t.role === 'user' ? 'user' : 'model') as 'user' | 'model',
           text: t.text,
         }));
@@ -387,18 +551,20 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
         if (activeTutor.id !== 'ko' && TUTOR_CONFIGS[activeTutor.id]) {
           reply = await chatWithTutor(TUTOR_CONFIGS[activeTutor.id], selectedExam, trimmed, recentHistory);
         } else {
-          const res = await chatWithKo(trimmed, recentHistory, 'chat', avatarConfig);
+          const res = await chatWithKo(trimmed, recentHistory, 'chat', avatarConfigRef.current);
           reply = res.text;
         }
 
+        if (!mountedRef.current || mySession !== sessionIdRef.current) return;
         appendTranscript('tutor', reply);
-        await speakLiveReply(reply);
+        await speakLiveReply(reply, mySession);
       } catch (err: any) {
+        if (!mountedRef.current || mySession !== sessionIdRef.current) return;
         const msg = err?.message || 'Unable to reach live tutor right now. Please try again.';
         setMediaNotice(msg);
         setExpression('neutral');
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && mySession === sessionIdRef.current) {
           setIsAiProcessing(false);
           isAiProcessingRef.current = false;
         }
@@ -407,21 +573,27 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     [
       activeTutor.id,
       appendTranscript,
-      avatarConfig,
-      liveMode,
-      pushCaptionText,
       selectedExam,
       speakLiveReply,
       stopAllAiSpeechAndAudio,
-      transcriptLog,
+      stopBrowserStt,
     ]
   );
 
   const startBrowserStt = useCallback(() => {
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition || !isMicOnRef.current || isSpeakingRef.current) return;
+    if (
+      !SpeechRecognition ||
+      liveModeRef.current !== 'voice_sync' ||
+      !isMicOnRef.current ||
+      isSpeakingRef.current ||
+      isAiProcessingRef.current
+    ) {
+      return;
+    }
 
+    const mySession = sessionIdRef.current;
     try {
       if (recognitionRef.current) {
         try {
@@ -445,11 +617,20 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       recognition.lang = langMap[avatarConfigRef.current.accent || 'us-natural'] || 'en-US';
 
       recognition.onstart = () => {
-        if (mountedRef.current) setIsListeningStt(true);
+        if (mountedRef.current && mySession === sessionIdRef.current) setIsListeningStt(true);
       };
 
       recognition.onresult = (event: any) => {
-        if (!mountedRef.current || isSpeakingRef.current) return;
+        if (
+          !mountedRef.current ||
+          mySession !== sessionIdRef.current ||
+          liveModeRef.current !== 'voice_sync' ||
+          isSpeakingRef.current ||
+          isAiProcessingRef.current ||
+          performance.now() - lastSpokeEndAtRef.current < 450
+        ) {
+          return;
+        }
         let interim = '';
         let finalText = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -472,17 +653,26 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
         if (mountedRef.current) setIsListeningStt(false);
         if (
           mountedRef.current &&
+          mySession === sessionIdRef.current &&
           isMicOnRef.current &&
           handsFreeRef.current &&
           liveModeRef.current === 'voice_sync' &&
           !isSpeakingRef.current &&
           !isAiProcessingRef.current
         ) {
-          setTimeout(() => {
-            if (mountedRef.current && isMicOnRef.current && !isSpeakingRef.current) {
+          if (sttRestartTimerRef.current) clearTimeout(sttRestartTimerRef.current);
+          sttRestartTimerRef.current = setTimeout(() => {
+            if (
+              mountedRef.current &&
+              mySession === sessionIdRef.current &&
+              liveModeRef.current === 'voice_sync' &&
+              isMicOnRef.current &&
+              !isSpeakingRef.current &&
+              !isAiProcessingRef.current
+            ) {
               startBrowserSttRef.current();
             }
-          }, 300);
+          }, 350);
         }
       };
 
@@ -553,6 +743,17 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
   };
 
   const cleanupSession = useCallback(() => {
+    intentionalCloseRef.current = true;
+    sessionIdRef.current += 1;
+
+    if (connectTimeoutRef.current) {
+      clearTimeout(connectTimeoutRef.current);
+      connectTimeoutRef.current = null;
+    }
+    if (sttRestartTimerRef.current) {
+      clearTimeout(sttRestartTimerRef.current);
+      sttRestartTimerRef.current = null;
+    }
     if (videoTimerRef.current) {
       clearInterval(videoTimerRef.current);
       videoTimerRef.current = null;
@@ -561,8 +762,24 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       clearTimeout(captionTimerRef.current);
       captionTimerRef.current = null;
     }
+    if (micProcessorRef.current) {
+      try {
+        micProcessorRef.current.onaudioprocess = null;
+        micProcessorRef.current.disconnect();
+      } catch {}
+      micProcessorRef.current = null;
+    }
+    if (micSilentGainRef.current) {
+      try {
+        micSilentGainRef.current.disconnect();
+      } catch {}
+      micSilentGainRef.current = null;
+    }
     if (wsRef.current) {
       try {
+        wsRef.current.onclose = null;
+        wsRef.current.onerror = null;
+        wsRef.current.onmessage = null;
         wsRef.current.close();
       } catch {}
       wsRef.current = null;
@@ -573,6 +790,7 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       } catch {}
     }
     stopBrowserStt();
+    micAnalyserRef.current = null;
     if (audioContextInRef.current) {
       try {
         audioContextInRef.current.close();
@@ -589,28 +807,45 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    liveTutorTurnRef.current = '';
+    liveUserTurnRef.current = '';
+    lastSpokeEndAtRef.current = 0;
+    speakerOutRmsRef.current = 0;
     stopAllAiSpeechAndAudio();
   }, [stopAllAiSpeechAndAudio, stopBrowserStt]);
 
   const initLiveSession = useCallback(async () => {
     cleanupSession();
+    const mySession = sessionIdRef.current;
+    intentionalCloseRef.current = false;
     setIsLoading(true);
     setMediaNotice(null);
+
+    const audioConstraints: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+    };
 
     let stream: MediaStream | null = null;
     if (navigator.mediaDevices?.getUserMedia) {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: audioConstraints });
       } catch {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
-          setIsCameraOn(false);
-          setShowMyCam(false);
+          stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: audioConstraints });
+          if (mySession === sessionIdRef.current && mountedRef.current) {
+            setIsCameraOn(false);
+            setShowMyCam(false);
+          }
         } catch {
-          setIsMicOn(false);
-          setIsCameraOn(false);
-          setShowMyCam(false);
-          setMediaNotice('Microphone/Camera blocked — use Push-to-Type or grant mic access for Live STT.');
+          if (mySession === sessionIdRef.current && mountedRef.current) {
+            setIsMicOn(false);
+            setIsCameraOn(false);
+            setShowMyCam(false);
+            setMediaNotice('Microphone/Camera blocked — use Push-to-Type or grant mic access for Live STT.');
+          }
         }
       }
     } else {
@@ -620,7 +855,8 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       setMediaNotice('Media devices unavailable — Live TTS audio & text prompts are active.');
     }
 
-    if (!mountedRef.current) {
+    // Abort cleanly if React StrictMode unmounted or user restarted/exited while getUserMedia was pending
+    if (!mountedRef.current || mySession !== sessionIdRef.current) {
       stream?.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -644,6 +880,23 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       outputCtx.resume().catch(() => {});
     }
 
+    // Dedicated mic RMS analyser (never routed to speakers!) for instant voice-only barge-in in fallback mode
+    if (stream && stream.getAudioTracks().length > 0) {
+      try {
+        const inputCtx = new AudioCtx({ sampleRate: 16000 });
+        audioContextInRef.current = inputCtx;
+        if (inputCtx.state === 'suspended') {
+          inputCtx.resume().catch(() => {});
+        }
+        const micSrc = inputCtx.createMediaStreamSource(stream);
+        const micAnalyser = inputCtx.createAnalyser();
+        micAnalyser.fftSize = 256;
+        micAnalyser.smoothingTimeConstant = 0.35;
+        micSrc.connect(micAnalyser);
+        micAnalyserRef.current = micAnalyser;
+      } catch {}
+    }
+
     const cfg = avatarConfigRef.current;
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const query = new URLSearchParams({
@@ -660,19 +913,25 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     wsRef.current = ws;
 
     let fellBack = false;
+    let mediaAttached = false;
     const activateVoiceSync = (notice?: string) => {
-      if (fellBack || !mountedRef.current) return;
+      if (fellBack || !mountedRef.current || mySession !== sessionIdRef.current) return;
       fellBack = true;
+      if (connectTimeoutRef.current) {
+        clearTimeout(connectTimeoutRef.current);
+        connectTimeoutRef.current = null;
+      }
       liveModeRef.current = 'voice_sync';
       setLiveMode('voice_sync');
       setIsLoading(false);
       if (notice) setMediaNotice(notice);
       const greeting = `Hi! I'm ${activeTutor.name}. Tap or speak anytime and we'll study ${selectedExam} together live!`;
       appendTranscript('tutor', greeting);
-      speakLiveReply(greeting);
+      speakLiveReply(greeting, mySession);
     };
 
-    const connectTimeout = setTimeout(() => {
+    connectTimeoutRef.current = setTimeout(() => {
+      if (mySession !== sessionIdRef.current || !mountedRef.current) return;
       if (ws.readyState !== WebSocket.OPEN) {
         try {
           ws.close();
@@ -681,36 +940,113 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
       }
     }, 4500);
 
-    ws.onmessage = async (event) => {
+    ws.onmessage = (event) => {
+      if (!mountedRef.current || mySession !== sessionIdRef.current) return;
       try {
         const msg = JSON.parse(event.data);
         if (msg.ready) {
-          clearTimeout(connectTimeout);
+          if (connectTimeoutRef.current) {
+            clearTimeout(connectTimeoutRef.current);
+            connectTimeoutRef.current = null;
+          }
+          if (fellBack) {
+            try {
+              ws.close();
+            } catch {}
+            return;
+          }
           setIsLoading(false);
           liveModeRef.current = 'websocket';
           setLiveMode('websocket');
 
-          // Stream 16kHz PCM mic
+          // Prevent attaching mic/camera pipelines more than once per session
+          if (mediaAttached) return;
+          mediaAttached = true;
+
+          // Stream true 16kHz PCM mic through silent zero-gain node with adaptive echo rejection + pre-roll barge-in!
           if (stream && stream.getAudioTracks().length > 0) {
-            const inputCtx = new AudioCtx({ sampleRate: 16000 });
+            const inputCtx = audioContextInRef.current || new AudioCtx({ sampleRate: 16000 });
             audioContextInRef.current = inputCtx;
             if (inputCtx.state === 'suspended') {
               inputCtx.resume().catch(() => {});
             }
             const source = inputCtx.createMediaStreamSource(stream);
-            const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+            const processor = inputCtx.createScriptProcessor(1024, 1, 1);
+            const silentGain = inputCtx.createGain();
+            silentGain.gain.value = 0;
+            micProcessorRef.current = processor;
+            micSilentGainRef.current = silentGain;
+
+            const preRoll: string[] = [];
+            let loudFrames = 0;
+            let bargeInOpen = false;
+
             processor.onaudioprocess = (e) => {
-              if (!isMicOnRef.current || ws.readyState !== WebSocket.OPEN) return;
-              const inputData = e.inputBuffer.getChannelData(0);
-              const int16 = new Int16Array(inputData.length);
-              for (let i = 0; i < inputData.length; i++) {
-                const s = Math.max(-1, Math.min(1, inputData[i]));
-                int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+              if (
+                !mountedRef.current ||
+                mySession !== sessionIdRef.current ||
+                !isMicOnRef.current ||
+                ws.readyState !== WebSocket.OPEN
+              ) {
+                preRoll.length = 0;
+                loudFrames = 0;
+                bargeInOpen = false;
+                return;
               }
-              ws.send(JSON.stringify({ audio: encodeBase64(new Uint8Array(int16.buffer)) }));
+
+              const raw = e.inputBuffer.getChannelData(0);
+              const pcm16k = downsampleTo16kHz(raw, inputCtx.sampleRate);
+              const micRms = computePcmRms(pcm16k);
+              const encoded = float32ToInt16Base64(pcm16k);
+
+              const now = performance.now();
+              const koIsSpeaking = isSpeakingRef.current || activeAudioSourcesRef.current.length > 0;
+              const inEchoTail = !koIsSpeaking && now - lastSpokeEndAtRef.current < 480;
+
+              if (koIsSpeaking || inEchoTail) {
+                // Keep small pre-roll ring so the student's very first syllable is preserved on real barge-in
+                preRoll.push(encoded);
+                if (preRoll.length > 3) preRoll.shift();
+
+                // Adaptive threshold blocks Ko's speaker echo while letting deliberate user speech break through!
+                const echoFloor = koIsSpeaking
+                  ? Math.max(0.085, speakerOutRmsRef.current * 0.65)
+                  : 0.055;
+
+                if (!bargeInOpen) {
+                  if (micRms > echoFloor) {
+                    loudFrames += 1;
+                    if (loudFrames >= 2) {
+                      // Confirmed real user interruption (~128ms sustained above echo floor)
+                      bargeInOpen = true;
+                      loudFrames = 0;
+                      stopAllAiSpeechAndAudio();
+                      // Flush pre-roll first so start of word isn't clipped
+                      while (preRoll.length > 0) {
+                        const chunk = preRoll.shift();
+                        if (chunk && ws.readyState === WebSocket.OPEN) {
+                          ws.send(JSON.stringify({ audio: chunk }));
+                        }
+                      }
+                    }
+                  } else {
+                    loudFrames = 0;
+                  }
+                  return;
+                }
+              } else {
+                preRoll.length = 0;
+                loudFrames = 0;
+                bargeInOpen = false;
+              }
+
+              // Forward clean mic audio when Ko is silent or user has actively barged in
+              ws.send(JSON.stringify({ audio: encoded }));
             };
+
             source.connect(processor);
-            processor.connect(inputCtx.destination);
+            processor.connect(silentGain);
+            silentGain.connect(inputCtx.destination);
           }
 
           // Stream 1 FPS JPEG webcam frames
@@ -721,6 +1057,8 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
             const ctx = offscreen.getContext('2d');
             videoTimerRef.current = setInterval(() => {
               if (
+                !mountedRef.current ||
+                mySession !== sessionIdRef.current ||
                 !isCameraOnRef.current ||
                 !videoRef.current ||
                 ws.readyState !== WebSocket.OPEN ||
@@ -738,39 +1076,92 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
             }, 1000);
           }
         } else if (msg.interrupted) {
+          const partialTutor = liveTutorTurnRef.current.trim();
+          if (partialTutor) appendTranscript('tutor', partialTutor);
+          liveTutorTurnRef.current = '';
           stopAllAiSpeechAndAudio();
-        } else if (msg.inputTranscript) {
-          setUserTranscription(msg.inputTranscript);
-          appendTranscript('user', msg.inputTranscript);
-        } else if (msg.outputTranscript) {
-          pushCaptionText(msg.outputTranscript);
-          appendTranscript('tutor', msg.outputTranscript);
-        } else if (msg.audio && audioContextOutRef.current && analyserRef.current) {
-          if (!ttsEnabledRef.current) return;
-          setIsSpeaking(true);
-          isSpeakingRef.current = true;
-          const ctxOut = audioContextOutRef.current;
-          if (ctxOut.state === 'suspended') {
-            await ctxOut.resume().catch(() => {});
+        } else if (msg.turnComplete) {
+          const doneTutor = liveTutorTurnRef.current.trim();
+          if (doneTutor) {
+            appendTranscript('tutor', doneTutor);
+            liveTutorTurnRef.current = '';
           }
-          nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctxOut.currentTime);
-          const audioBuffer = await decodePcmAudioData(decodeBase64(msg.audio), ctxOut, 24000, 1);
-          const source = ctxOut.createBufferSource();
-          source.buffer = audioBuffer;
-          source.connect(analyserRef.current);
-          activeAudioSourcesRef.current.push(source);
-          source.onended = () => {
-            activeAudioSourcesRef.current = activeAudioSourcesRef.current.filter((s) => s !== source);
-            if (activeAudioSourcesRef.current.length === 0) {
-              setIsSpeaking(false);
-              isSpeakingRef.current = false;
-              setAudioLevel(0);
-            }
-          };
-          source.start(nextStartTimeRef.current);
-          nextStartTimeRef.current += audioBuffer.duration;
+          const doneUser = liveUserTurnRef.current.trim();
+          if (doneUser) {
+            appendTranscript('user', doneUser);
+            liveUserTurnRef.current = '';
+          }
+        } else if (msg.inputTranscript) {
+          const combined = appendStreamText(liveUserTurnRef.current, String(msg.inputTranscript));
+          liveUserTurnRef.current = combined;
+          setUserTranscription(combined.trim());
+        } else if (msg.outputTranscript) {
+          const combined = appendStreamText(liveTutorTurnRef.current, String(msg.outputTranscript));
+          liveTutorTurnRef.current = combined;
+          pushCaptionText(combined);
+        } else if (msg.audio && audioContextOutRef.current && analyserRef.current) {
+          if (!ttsEnabledRef.current || fellBack) return;
+          const chunkGen = playbackGenRef.current;
+          const chunkBase64 = msg.audio;
+          const ctxOut = audioContextOutRef.current;
+          const targetAnalyser = analyserRef.current;
+
+          // Serialize PCM chunk decoding & scheduling so chunks NEVER overlap or fumble words
+          audioQueueRef.current = audioQueueRef.current
+            .then(async () => {
+              if (
+                !mountedRef.current ||
+                mySession !== sessionIdRef.current ||
+                chunkGen !== playbackGenRef.current ||
+                !ttsEnabledRef.current
+              ) {
+                return;
+              }
+              if (ctxOut.state === 'suspended') {
+                await ctxOut.resume().catch(() => {});
+              }
+              const audioBuffer = await decodePcmAudioData(decodeBase64(chunkBase64), ctxOut, 24000, 1);
+              if (
+                !mountedRef.current ||
+                mySession !== sessionIdRef.current ||
+                chunkGen !== playbackGenRef.current ||
+                !ttsEnabledRef.current
+              ) {
+                return;
+              }
+
+              const startAt = Math.max(nextStartTimeRef.current, ctxOut.currentTime + 0.035);
+              const source = ctxOut.createBufferSource();
+              source.buffer = audioBuffer;
+              source.connect(targetAnalyser);
+              activeAudioSourcesRef.current.push(source);
+
+              if (!isSpeakingRef.current) {
+                speakStartedAtRef.current = performance.now();
+                setIsSpeaking(true);
+                isSpeakingRef.current = true;
+              }
+
+              source.onended = () => {
+                if (mySession !== sessionIdRef.current || chunkGen !== playbackGenRef.current) return;
+                activeAudioSourcesRef.current = activeAudioSourcesRef.current.filter((s) => s !== source);
+                if (activeAudioSourcesRef.current.length === 0) {
+                  lastSpokeEndAtRef.current = performance.now();
+                  speakerOutRmsRef.current = 0;
+                  setIsSpeaking(false);
+                  isSpeakingRef.current = false;
+                  setAudioLevel(0);
+                }
+              };
+              source.start(startAt);
+              nextStartTimeRef.current = startAt + audioBuffer.duration;
+            })
+            .catch(() => {});
         } else if (msg.error) {
-          clearTimeout(connectTimeout);
+          if (connectTimeoutRef.current) {
+            clearTimeout(connectTimeoutRef.current);
+            connectTimeoutRef.current = null;
+          }
           activateVoiceSync(
             typeof msg.error === 'string' && msg.error.trim()
               ? msg.error
@@ -781,8 +1172,23 @@ const LiveTutor: React.FC<LiveTutorProps> = ({
     };
 
     ws.onerror = () => {
-      clearTimeout(connectTimeout);
+      if (mySession !== sessionIdRef.current || !mountedRef.current) return;
+      if (connectTimeoutRef.current) {
+        clearTimeout(connectTimeoutRef.current);
+        connectTimeoutRef.current = null;
+      }
       activateVoiceSync('Live STT + TTS Sync active — speak anytime or tap the mic clip button.');
+    };
+
+    ws.onclose = () => {
+      if (mySession !== sessionIdRef.current || !mountedRef.current) return;
+      if (connectTimeoutRef.current) {
+        clearTimeout(connectTimeoutRef.current);
+        connectTimeoutRef.current = null;
+      }
+      if (!intentionalCloseRef.current && !fellBack) {
+        activateVoiceSync('Switched smoothly to Live STT + TTS Sync — keep speaking anytime.');
+      }
     };
   }, [
     activeTutor.id,

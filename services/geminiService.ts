@@ -335,6 +335,7 @@ export const playTutorSpeech = async (
     : 'Soft, gentle, warm, sweet young female voice speaking smoothly and clearly';
   const preferFemale = mapping ? mapping.female : true;
 
+  let audioStarted = false;
   try {
     const { audioBase64, mimeType } = await speakResponse(cleanText, voice, style);
     if (stopped) return stop;
@@ -348,17 +349,30 @@ export const playTutorSpeech = async (
         detachAnalyser = attachAudioElementLipSync(audioEl, onLevel);
       }
 
-      audioEl.onplay = () => onStart?.();
+      audioEl.onplay = () => {
+        if (stopped) {
+          try {
+            audioEl?.pause();
+          } catch {}
+          return;
+        }
+        audioStarted = true;
+        onStart?.();
+      };
       audioEl.onended = () => stop();
       audioEl.onerror = () => stop();
       await audioEl.play();
       return stop;
     }
   } catch {
-    // Fallback gracefully to Web Speech Synthesis if TTS endpoint or autoplay fails
+    if (stopped || audioStarted) {
+      stop();
+      return stop;
+    }
+    // Fallback gracefully to Web Speech Synthesis only if Gemini audio never started
   }
 
-  if (!stopped && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  if (!stopped && !audioStarted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(cleanText);

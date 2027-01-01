@@ -83,6 +83,7 @@ const KoAI: React.FC<KoAIProps> = ({
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const detachLipSyncRef = useRef<(() => void) | null>(null);
   const audioLevelTimerRef = useRef<number | null>(null);
+  const speakGenRef = useRef(0);
 
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
@@ -99,15 +100,23 @@ const KoAI: React.FC<KoAIProps> = ({
   }, [session]);
 
   const stopPlayback = () => {
+    speakGenRef.current += 1;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
     }
     if (detachLipSyncRef.current) {
       detachLipSyncRef.current();
       detachLipSyncRef.current = null;
     }
     if (audioPlayerRef.current) {
-      audioPlayerRef.current.pause();
+      try {
+        audioPlayerRef.current.onended = null;
+        audioPlayerRef.current.onerror = null;
+        audioPlayerRef.current.pause();
+        audioPlayerRef.current.src = '';
+      } catch {}
       audioPlayerRef.current = null;
     }
     if (audioLevelTimerRef.current) {
@@ -185,6 +194,7 @@ const KoAI: React.FC<KoAIProps> = ({
       return;
     }
     stopPlayback();
+    const myGen = speakGenRef.current;
 
     const cleanText = stripForSpeech(text);
 
@@ -197,17 +207,24 @@ const KoAI: React.FC<KoAIProps> = ({
         'Zephyr',
         `Soft, gentle, warm, sweet young female voice speaking smoothly and clearly as a ${avatarConfig.personality} academic study mentor`
       );
+      if (myGen !== speakGenRef.current) return;
       const audio = new Audio(`data:${mimeType};base64,${audioBase64}`);
       audio.playbackRate = Math.max(0.75, Math.min(1.4, avatarConfig.speed || 0.98));
       audioPlayerRef.current = audio;
 
-      detachLipSyncRef.current = attachAudioElementLipSync(audio, (lvl) => setAudioLevel(lvl));
+      detachLipSyncRef.current = attachAudioElementLipSync(audio, (lvl) => {
+        if (myGen === speakGenRef.current) setAudioLevel(lvl);
+      });
 
-      audio.onended = () => stopPlayback();
-      audio.onerror = () => speakWithBrowserFallback(msgId, cleanText);
+      audio.onended = () => {
+        if (myGen === speakGenRef.current) stopPlayback();
+      };
+      audio.onerror = () => {
+        if (myGen === speakGenRef.current) speakWithBrowserFallback(msgId, cleanText);
+      };
       await audio.play();
     } catch {
-      speakWithBrowserFallback(msgId, cleanText);
+      if (myGen === speakGenRef.current) speakWithBrowserFallback(msgId, cleanText);
     }
   };
 
@@ -259,6 +276,9 @@ const KoAI: React.FC<KoAIProps> = ({
       setIsListening(false);
       return;
     }
+
+    // Interrupt Ko AI immediately when the student starts speaking
+    stopPlayback();
 
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (SpeechRecognition) {
