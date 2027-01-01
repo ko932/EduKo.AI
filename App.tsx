@@ -1,35 +1,35 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
-import KoAI from './components/KoAI';
-import ToolsArsenal from './components/ToolsArsenal';
-import Pricing from './components/Pricing';
-import LiveTutor from './components/LiveTutor';
-import StudyBattleRoom from './components/StudyBattleRoom';
-import MockExams from './components/MockExams';
-import Leaderboard from './components/Leaderboard';
-import Flashcards from './components/Flashcards';
-import TimetableGenerator from './components/TimetableGenerator';
-import ProgramEvaluator from './components/ProgramEvaluator';
-import AITutor from './components/AITutor';
-import FormCentral from './components/FormCentral';
-import SmartNotes from './components/SmartNotes';
-import CareerCompass from './components/CareerCompass';
-import Exams from './components/Exams';
-import FAQ from './components/FAQ';
-import Login from './components/Login';
-import Account from './components/Account';
-import VideoLecture from './components/VideoLecture';
-import Feedback from './components/Feedback';
-import Counselling from './components/Counselling';
-import ProjectBuilder from './components/AIProjectBuilder';
-import PYQArchive from './components/PYQArchive';
-import ExamCountdown from './components/ExamCountdown';
-import VideoAnalysis from './components/VideoAnalysis';
-import ImageStudio from './components/ImageStudio';
-import CampusPassPortal from './components/CampusPassPortal';
-import FounderConsoleGate from './components/FounderConsoleGate';
-import OnboardingWizard from './components/OnboardingWizard';
+const KoAI = lazy(() => import('./components/KoAI'));
+const ToolsArsenal = lazy(() => import('./components/ToolsArsenal'));
+const Pricing = lazy(() => import('./components/Pricing'));
+const LiveTutor = lazy(() => import('./components/LiveTutor'));
+const StudyBattleRoom = lazy(() => import('./components/StudyBattleRoom'));
+const MockExams = lazy(() => import('./components/MockExams'));
+const Leaderboard = lazy(() => import('./components/Leaderboard'));
+const Flashcards = lazy(() => import('./components/Flashcards'));
+const TimetableGenerator = lazy(() => import('./components/TimetableGenerator'));
+const ProgramEvaluator = lazy(() => import('./components/ProgramEvaluator'));
+const AITutor = lazy(() => import('./components/AITutor'));
+const FormCentral = lazy(() => import('./components/FormCentral'));
+const SmartNotes = lazy(() => import('./components/SmartNotes'));
+const CareerCompass = lazy(() => import('./components/CareerCompass'));
+const Exams = lazy(() => import('./components/Exams'));
+const FAQ = lazy(() => import('./components/FAQ'));
+const Login = lazy(() => import('./components/Login'));
+const Account = lazy(() => import('./components/Account'));
+const VideoLecture = lazy(() => import('./components/VideoLecture'));
+const Feedback = lazy(() => import('./components/Feedback'));
+const Counselling = lazy(() => import('./components/Counselling'));
+const ProjectBuilder = lazy(() => import('./components/AIProjectBuilder'));
+const PYQArchive = lazy(() => import('./components/PYQArchive'));
+const ExamCountdown = lazy(() => import('./components/ExamCountdown'));
+const VideoAnalysis = lazy(() => import('./components/VideoAnalysis'));
+const ImageStudio = lazy(() => import('./components/ImageStudio'));
+const CampusPassPortal = lazy(() => import('./components/CampusPassPortal'));
+const FounderConsoleGate = lazy(() => import('./components/FounderConsoleGate'));
+const OnboardingWizard = lazy(() => import('./components/OnboardingWizard'));
 import { AppView, ChatSession, User, AvatarConfig, AppTheme, ChatMessage, SavedMoment } from './types';
 import { TUTOR_CONFIGS } from './constants';
 import { Menu } from 'lucide-react';
@@ -67,6 +67,8 @@ const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<AppView>(() =>
     typeof window !== 'undefined' && window.location.pathname === '/founder-console'
       ? AppView.FOUNDER_CONSOLE
+      : typeof window !== 'undefined' && /[?&]stripe_(session|cancelled)=/.test(window.location.search)
+      ? AppView.BILLING_CENTRE
       : AppView.HOME
   );
   const [previousView, setPreviousView] = useState<AppView>(AppView.HOME);
@@ -670,7 +672,9 @@ const App: React.FC = () => {
               : 'px-3.5 sm:px-6 lg:px-10 pt-[max(3.75rem,calc(env(safe-area-inset-top)+3.25rem))] lg:pt-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:pb-8'
           }`}
         >
-          {renderView()}
+          <Suspense fallback={<div role="status" className="p-6 text-sm text-zinc-400">Loading workspace…</div>}>
+            {renderView()}
+          </Suspense>
         </div>
       </main>
     </div>

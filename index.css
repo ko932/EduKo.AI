@@ -988,3 +988,38 @@ body.theme-dark .carousel-poster-cta.bg-white .poster-cta-sheen {
   }
 }
 
+
+
+/* Dashboard surfaces and keyboard navigation */
+body.theme-obsidian .dash-surface,
+body.theme-obsidian .card-glass {
+  background: linear-gradient(145deg, rgba(20, 30, 44, 0.86), rgba(12, 17, 26, 0.93)) !important;
+  border-color: rgba(112, 180, 224, 0.16) !important;
+  box-shadow: 0 16px 36px -24px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(172, 218, 255, 0.06) !important;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  body.theme-obsidian .dash-surface-hover:hover {
+    border-color: rgba(56, 189, 248, 0.45) !important;
+    transform: translateY(-2px);
+  }
+  .app-shell button:not(:disabled) {
+    transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms ease;
+  }
+  .app-shell button:not(:disabled):active {
+    transform: scale(0.98);
+  }
+}
+
+.app-shell :focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell *, .app-shell *::before, .app-shell *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
